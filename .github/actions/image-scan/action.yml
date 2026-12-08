@@ -36,25 +36,51 @@ inputs:
 runs:
   using: "composite"
   steps:
-    - name: Run Trivy vulnerability scanner
-      id: image-scan
-      uses: aquasecurity/trivy-action@master
+    - uses: aquaproj/aqua-installer@b8be739961814ee66b9e0d505f4d5de0d2eff047 # v4.1.2
       with:
-        image-ref: ${{ inputs.image-ref }}
-        ignore-unfixed: true
-        vuln-type: 'os'
-        severity: 'CRITICAL'
-        output: 'trivy-results-raw.txt'
+        aqua_version: v2.66.1
+        enable_aqua_install: "false"
+
+    # NOTE: 呼び出し側リポジトリの aqua.yaml を読まないよう、runner.temp で実行し AQUA_GLOBAL_CONFIG だけを使う
+    - name: Install trivy
+      id: trivy
+      shell: bash
+      working-directory: ${{ runner.temp }}
       env:
+        AQUA_GLOBAL_CONFIG: ${{ github.action_path }}/aqua.yaml
+        AQUA_DISABLE_LAZY_INSTALL: "true"
+      run: |
+        aqua install -a
+        trivy_path="$(aqua which trivy)"
+        echo "path=$trivy_path" >> "$GITHUB_OUTPUT"
+
+    - name: Get date
+      id: date
+      shell: bash
+      run: echo "date=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/trivy-cache/db
+        key: trivy-db-${{ steps.date.outputs.date }}
+        restore-keys: trivy-db-
+
+    - name: Run Trivy vulnerability scanner
+      shell: bash
+      env:
+        TRIVY_BIN: ${{ steps.trivy.outputs.path }}
+        TRIVY_CACHE_DIR: ${{ runner.temp }}/trivy-cache
         TRIVY_USERNAME: ${{ inputs.container-registry-username }}
         TRIVY_PASSWORD: ${{ inputs.container-registry-password }}
-        ACTIONS_RUNTIME_TOKEN: ${{ inputs.github-token }}
-
-    - name: Set scan result
-      shell: bash
+        IMAGE_REF: ${{ inputs.image-ref }}
       run: |
-        if ! grep -q 'no security findings detected' trivy-results-raw.txt; then
-          echo "FOUND_VULNERABILITY=true" >> $GITHUB_ENV
+        "$TRIVY_BIN" image --quiet --ignore-unfixed --pkg-types os --severity CRITICAL \
+          --format json --output trivy-results.json "$IMAGE_REF"
+        "$TRIVY_BIN" convert --quiet --format table --table-mode detailed \
+          --output trivy-results-raw.txt trivy-results.json
+        count="$(jq '[.Results[]?.Vulnerabilities // [] | length] | add // 0' trivy-results.json)"
+        if [ "$count" -gt 0 ]; then
+          echo "FOUND_VULNERABILITY=true" >> "$GITHUB_ENV"
         fi
 
     - name: Output step summary
@@ -143,7 +169,7 @@ runs:
     - name: Create pull request
       if: env.SHOULD_CREATE_PR == 'true' && github.event_name == 'schedule' && env.FOUND_VULNERABILITY == 'true'
       id: create-pr
-      uses: repo-sync/pull-request@master
+      uses: repo-sync/pull-request@7e79a9f5dc3ad0ce53138f01df2fad14a04831c5 # v2.12.1
       with:
         destination_branch: ${{ env.DEFAULT_BRANCH }}
         source_branch: ${{ env.BRANCH_NAME }}
@@ -176,27 +202,29 @@ runs:
 
     - name: Send Slack notification
       if: github.event_name == 'schedule' && env.FOUND_VULNERABILITY == 'true'
-      uses: slackapi/slack-github-action@v1.23
+      uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa # v4.1.0
       with:
+        webhook: ${{ inputs.slack-incoming-webhook-url }}
+        webhook-type: incoming-webhook
+        errors: "true"
+        retries: "0"
         payload: |
           {
               "text": ":warning: コンテナイメージ ${{ env.IMAGE_NAME }} に脆弱性が見つかりました。対応をお願いします！\n${{ env.PR_URL }}"
           }
-      env:
-        SLACK_WEBHOOK_TYPE: INCOMING_WEBHOOK
-        SLACK_WEBHOOK_URL: ${{ inputs.slack-incoming-webhook-url }}
 
     - name: Send Failure notification
       if: github.event_name == 'schedule' && failure()
-      uses: slackapi/slack-github-action@v1.23
+      uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa # v4.1.0
       with:
+        webhook: ${{ inputs.slack-incoming-webhook-url }}
+        webhook-type: incoming-webhook
+        errors: "true"
+        retries: "0"
         payload: |
           {
               "text": ":warning: コンテナイメージ脆弱性検知workflowがエラーになりました…\n${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           }
-      env:
-        SLACK_WEBHOOK_TYPE: INCOMING_WEBHOOK
-        SLACK_WEBHOOK_URL: ${{ inputs.slack-incoming-webhook-url }}
 
     - name: Fail when found vulnerability
       if: env.FOUND_VULNERABILITY == 'true'
