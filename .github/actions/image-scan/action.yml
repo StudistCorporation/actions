@@ -51,7 +51,8 @@ runs:
         AQUA_DISABLE_LAZY_INSTALL: "true"
       run: |
         aqua install -a
-        echo "path=$(aqua which trivy)" >> "$GITHUB_OUTPUT"
+        trivy_path="$(aqua which trivy)"
+        echo "path=$trivy_path" >> "$GITHUB_OUTPUT"
 
     - name: Get date
       id: date
@@ -168,7 +169,7 @@ runs:
     - name: Create pull request
       if: env.SHOULD_CREATE_PR == 'true' && github.event_name == 'schedule' && env.FOUND_VULNERABILITY == 'true'
       id: create-pr
-      uses: repo-sync/pull-request@master
+      uses: repo-sync/pull-request@7e79a9f5dc3ad0ce53138f01df2fad14a04831c5 # v2.12.1
       with:
         destination_branch: ${{ env.DEFAULT_BRANCH }}
         source_branch: ${{ env.BRANCH_NAME }}
@@ -201,27 +202,29 @@ runs:
 
     - name: Send Slack notification
       if: github.event_name == 'schedule' && env.FOUND_VULNERABILITY == 'true'
-      uses: slackapi/slack-github-action@v1.23
+      uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa # v4.1.0
       with:
+        webhook: ${{ inputs.slack-incoming-webhook-url }}
+        webhook-type: incoming-webhook
+        errors: "true"
+        retries: "0"
         payload: |
           {
               "text": ":warning: コンテナイメージ ${{ env.IMAGE_NAME }} に脆弱性が見つかりました。対応をお願いします！\n${{ env.PR_URL }}"
           }
-      env:
-        SLACK_WEBHOOK_TYPE: INCOMING_WEBHOOK
-        SLACK_WEBHOOK_URL: ${{ inputs.slack-incoming-webhook-url }}
 
     - name: Send Failure notification
       if: github.event_name == 'schedule' && failure()
-      uses: slackapi/slack-github-action@v1.23
+      uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa # v4.1.0
       with:
+        webhook: ${{ inputs.slack-incoming-webhook-url }}
+        webhook-type: incoming-webhook
+        errors: "true"
+        retries: "0"
         payload: |
           {
               "text": ":warning: コンテナイメージ脆弱性検知workflowがエラーになりました…\n${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           }
-      env:
-        SLACK_WEBHOOK_TYPE: INCOMING_WEBHOOK
-        SLACK_WEBHOOK_URL: ${{ inputs.slack-incoming-webhook-url }}
 
     - name: Fail when found vulnerability
       if: env.FOUND_VULNERABILITY == 'true'
